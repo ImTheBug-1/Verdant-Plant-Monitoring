@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% block subtitle %}Telusuri tabel dan riwayat dari database lokal.{% endblock %}{% block content %}<div class="info-strip"><span>ⓘ</span><div><strong>MariaDB lokal</strong><p>Gunakan Table Browser untuk mencari, mengurutkan, dan melihat data.</p></div></div><div class="panel"><div class="section-bar"><div><div class="eyebrow">DATABASE TABLES</div><h2>Table browser <span class="pill">READ ONLY</span></h2></div><button id="table-refresh">↻ Refresh table</button></div><div class="filters"><label>Table<select id="table">{% for table in tables %}<option value="{{ table }}"{% if table == 'pengukuran' %} selected{% endif %}>{{ table }}</option>{% endfor %}</select></label><label class="search">Search<input id="search" type="search" placeholder="Search all columns…"></label><label>Rows<select id="page-size"><option>10</option><option selected>25</option><option>50</option></select></label></div><div class="table-wrap"><table id="grid"></table></div><div class="pagination"><span id="row-count"></span><div><button id="prev">← Previous</button> <span id="page-number"></span> <button id="next">Next →</button></div></div></div><div class="panel query-panel">
+ <div class="section-bar"><div><h2>SQL Workspace</h2><p>Jalankan SQL lokal dengan akun admin.</p></div>
+ <button id="workspace-logout" type="button" hidden>Logout</button></div>
+ <form id="workspace-login" class="filters" hidden>
+  <label>Password admin<input id="workspace-password" type="password" autocomplete="current-password" required maxlength="256"></label>
+  <button type="submit">Login</button>
+ </form>
+ <label for="query">Query editor</label>
+ <textarea id="query" spellcheck="false" readonly>SELECT *
+FROM pengukuran
+LIMIT 10;</textarea>
+ <div class="query-actions">
+  <button id="run" class="primary" disabled>▷ Run Query</button>
+  <button id="clear" disabled>Clear</button>
+  <button id="query-refresh" disabled>Refresh Result</button>
+  <button id="sample" disabled>Show Sample Result</button>
+  <select id="workspace-history" aria-label="Riwayat sesi" disabled><option>Riwayat sesi</option></select>
+ </div>
+ <div class="query-actions" id="workspace-transaction" hidden>
+  <button id="workspace-commit" class="primary" disabled>Commit</button>
+  <button id="workspace-rollback" disabled>Rollback</button>
+ </div>
+ <p id="query-status" role="status">Memeriksa status SQL Workspace…</p>
+ <div id="query-result" class="table-wrap"></div>
+</div>{% endblock %}{% block scripts %}<script src="/static/js/explorer.js"></script><script src="/static/js/sql-workspace.js"></script>{% endblock %}

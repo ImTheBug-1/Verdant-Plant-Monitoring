@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block subtitle %}Ringkasan pengukuran dan status sensor.{% endblock %}
+{% block content %}
+<div class="overview">
+ <div class="section-bar">
+  <div><h2>Lokasi pemantauan</h2><p>Tanaman, tangki, dan lingkungan</p></div>
+  <label>Periode <select id="range"></select></label>
+ </div>
+ {% for key, title, description, icon in [
+  ('plants', 'Tanaman', 'Pemantauan sensor pada masing-masing tanaman', '🌿'),
+  ('tanks', 'Tangki', 'Pemantauan kondisi dan persediaan air', '💧'),
+  ('environment', 'Lingkungan', 'Pemantauan kondisi lingkungan', '☀')
+ ] %}
+ <section class="overview-section" aria-labelledby="{{ key }}-heading">
+  <div class="section-bar overview-section-heading">
+   <span class="plant-icon" aria-hidden="true">{{ icon }}</span>
+   <div><h2 id="{{ key }}-heading">{{ title }}</h2><p>{{ description }}</p></div>
+   <span class="pill" id="{{ key }}-count" hidden></span>
+  </div>
+  <div class="plant-grid" id="{{ key }}"><p class="overview-state">Memuat data…</p></div>
+ </section>
+ {% endfor %}
+ <aside id="unmapped-sensors" class="info-strip" aria-labelledby="unmapped-heading" hidden>
+  <div><strong id="unmapped-heading">Sensor dengan lokasi belum terpetakan</strong>
+  <ul id="unmapped-list"></ul></div>
+ </aside>
+ <div class="info-strip">ⓘ <div><strong>Periode pengukuran</strong>
+  <p>Nilai terbaru, minimum, maksimum, dan rata-rata dihitung dari periode pilihan, relatif terhadap waktu pengukuran terakhir.</p>
+ </div></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/overview-sections.js') }}"></script>{% endblock %}

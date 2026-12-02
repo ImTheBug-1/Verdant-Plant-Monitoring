@@ -1,0 +1,11 @@
+-- Jalankan sebagai admin pada MariaDB milik anggota tim setelah schema terpasang.
+-- Ganti placeholder password. Jika server memilih localhost, ubah host secara konsisten.
+CREATE USER 'verdant_workspace'@'127.0.0.1' IDENTIFIED BY '<PASSWORD_DB_WORKSPACE>';
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`tanaman` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`tangki` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`sensor` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`parameter` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`status_sensor` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`batas_parameter` TO 'verdant_workspace'@'127.0.0.1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `db_plant_monitoring`.`pengukuran` TO 'verdant_workspace'@'127.0.0.1';

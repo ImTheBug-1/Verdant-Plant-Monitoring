@@ -1,0 +1,9 @@
+<?php
+
+$host = "127.0.0.1";
+$user = "verdant_ingest";
+$pass = "";
+$db = "db_plant_monitoring";
+$port = 3306;
+
+$api_key = "";
