@@ -34,6 +34,15 @@ CONFIRMATIONS = {}
 WRITES = (exp.Insert, exp.Update, exp.Delete)
 READS = (exp.Select, exp.Union, exp.Intersect, exp.Except)
 READ_ONLY_VIEWS = frozenset({'v_laporan_pengukuran'})
+MAX_DDL_BYTES = 65536
+METADATA_SHOW = {
+    ('CREATE', 'TABLE'): 'CREATE TABLE',
+    ('CREATE', 'VIEW'): 'CREATE VIEW',
+    ('INDEX', 'FROM'): 'INDEX FROM',
+    ('KEYS', 'FROM'): 'INDEX FROM',
+    ('FULL', 'COLUMNS', 'FROM'): 'FULL COLUMNS FROM',
+    ('COLUMNS', 'FROM'): 'COLUMNS FROM',
+}
 MAX_AST_NODES = 1000
 MAX_AST_DEPTH = 48
 MAX_JOINS = 8
@@ -111,9 +120,12 @@ DB_ERRORS = {
     1062: 'Nilai unik atau primary key sudah digunakan.',
     1064: 'Sintaks SQL ditolak MariaDB.',
     1142: 'Akun workspace tidak memiliki izin untuk statement ini.',
+    1146: 'Tabel atau view belum tersedia.',
     1205: 'Waktu tunggu penguncian baris habis.',
     1213: 'Transaksi bertabrakan dengan transaksi lain. Coba lagi.',
     1264: 'Nilai berada di luar rentang tipe data.',
+    1347: 'Jenis objek tidak cocok dengan perintah SHOW.',
+    1356: 'View atau dependensinya tidak tersedia untuk akun workspace.',
     1364: 'Kolom wajib memerlukan nilai.',
     1366: 'Nilai tidak cocok dengan tipe kolom.',
     1406: 'Nilai terlalu panjang untuk kolom.',
@@ -132,6 +144,23 @@ class Statement:
     sql: str
     kind: str
     target: str = ''
+    metadata_object: str = ''
+
+
+def classify_metadata_show(sql):
+    # A complete grammar for these SHOW forms. SQLGlot can collapse
+    # unsupported SHOW variants into Command nodes and discard arguments.
+    match = re.fullmatch(
+        r'SHOW[ \t\r\n]+([a-z]+(?:[ \t\r\n]+[a-z]+){1,2})[ \t\r\n]+'
+        r'(`[a-z_]+`|[a-z_]+)[ \t\r\n]*;?', sql, re.I | re.ASCII,
+    )
+    if match:
+        operation = METADATA_SHOW.get(tuple(match[1].upper().split()))
+        name = match[2].strip('`').lower()
+        allowed = READ_ONLY_VIEWS if operation == 'CREATE VIEW' else TABLES
+        if operation and name in allowed:
+            return Statement(f'SHOW {operation} `{name}`', operation, metadata_object=name)
+    raise QueryRejected('SHOW tidak didukung. Gunakan SHOW TABLES atau bentuk metadata dengan satu nama objek aplikasi.')
 
 
 def reject_extra_args(node, allowed):
@@ -271,9 +300,11 @@ def classify(sql):
     sql = sql.strip()
     if re.fullmatch(r'SHOW\s+TABLES\s*;?', sql, re.I):
         return Statement('SHOW TABLES', 'SHOW')
-    describe = re.fullmatch(r'(?:DESCRIBE|DESC)\s+`?([a-zA-Z_]+)`?\s*;?', sql, re.I)
-    if describe and describe[1].lower() in TABLES:
-        return Statement(f'DESCRIBE `{describe[1].lower()}`', 'DESCRIBE')
+    if re.match(r'SHOW\b', sql, re.I):
+        return classify_metadata_show(sql)
+    describe = re.fullmatch(r'(?:DESCRIBE|DESC)\s+(`[a-z_]+`|[a-z_]+)\s*;?', sql, re.I | re.ASCII)
+    if describe and (name := describe[1].strip('`').lower()) in TABLES:
+        return Statement(f'DESCRIBE `{name}`', 'DESCRIBE')
     explain = re.match(r'EXPLAIN\s+', sql, re.I)
     if explain:
         sql = sql[explain.end():]
@@ -356,7 +387,7 @@ def verify_grants(grants):
         privileges = set(match[1].upper().split(', '))
         table = match[3]
         if not ((table in TABLES and privileges <= allowed)
-                or (table in READ_ONLY_VIEWS and privileges == {'SELECT'})):
+                or (table in READ_ONLY_VIEWS and privileges in ({'SELECT'}, {'SELECT', 'SHOW VIEW'}))):
             raise QueryRejected('Akun workspace harus memiliki izin terbatas per tabel sesuai README.')
 
 
@@ -483,6 +514,84 @@ def output_value(value):
     return value
 
 
+def safe_ddl(db, statement, raw):
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_DDL_BYTES:
+        raise QueryRejected('DDL tidak tersedia dalam batas ukuran.')
+    name = statement.metadata_object
+    if statement.kind == 'CREATE TABLE':
+        if not raw.startswith(f'CREATE TABLE `{name}` ('):
+            raise QueryRejected('Definisi tabel aplikasi tidak tersedia.')
+        schema = os.environ['DB_NAME']
+        with db.cursor() as cursor:
+            cursor.execute("""
+                SELECT DISTINCT REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME
+                FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+                  AND BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = %s
+                  AND REFERENCED_TABLE_NAME IS NOT NULL
+            """, (schema, name, schema, name))
+            if any(ref_schema != schema or target not in TABLES for ref_schema, target in cursor):
+                raise QueryRejected('Definisi tabel merujuk objek di luar skema aplikasi.')
+        return raw
+
+    header = re.match(
+        r'CREATE ALGORITHM=(UNDEFINED|MERGE|TEMPTABLE) '
+        r'DEFINER=`(?:[^`]|\x60\x60)*?`@`(?:[^`]|\x60\x60)*?` '
+        r'SQL SECURITY (INVOKER|DEFINER) VIEW `' + re.escape(name) + r'` AS ',
+        raw,
+    )
+    if header:
+        body = raw[header.end():]
+        schema = os.environ['DB_NAME']
+        try:
+            tree = parse_statement(body)
+            refs = set()
+            for node in tree.find_all(exp.Table, exp.Column):
+                if node.catalog or (node.db and node.db != schema):
+                    raise QueryRejected('Referensi di luar skema.')
+                node.set('db', None)
+                if isinstance(node, exp.Table):
+                    if node.name not in TABLES:
+                        raise QueryRejected('Referensi di luar tabel aplikasi.')
+                    refs.add(node.name)
+            validate_tree(tree)
+            with db.cursor() as cursor:
+                placeholders = ', '.join(['%s'] * len(refs))
+                if refs:
+                    scope = (schema, *sorted(refs))
+                    cursor.execute(
+                        "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = %s "
+                        f"AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME IN ({placeholders}) "
+                        f"AND BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME IN ({placeholders})",
+                        (*scope, *scope),
+                    )
+                    if {row[0] for row in cursor.fetchall()} != refs:
+                        raise QueryRejected('Referensi bukan tabel aplikasi.')
+            if isinstance(tree, READS):
+                return f'CREATE ALGORITHM={header[1]} SQL SECURITY {header[2]} VIEW `{name}` AS {body}'
+        except (QueryRejected, SqlglotError, RecursionError):
+            pass
+    raise QueryRejected('Definisi view tidak dapat ditampilkan dengan aman.')
+
+
+def fetch_show_ddl(db, statement):
+    with db.cursor() as cursor:
+        cursor.execute(statement.sql)
+        columns = [column[0] for column in cursor.description]
+        row = cursor.fetchone()
+    expected = 'Create View' if statement.kind == 'CREATE VIEW' else 'Create Table'
+    if not row or expected not in columns:
+        raise QueryRejected('Definisi objek tidak tersedia.')
+    return columns, row, columns.index(expected)
+
+
+def read_show_ddl(db, statement):
+    columns, row, index = fetch_show_ddl(db, statement)
+    result = list(row)
+    result[index] = safe_ddl(db, statement, row[index])
+    return columns, result, index
+
+
 def database_failure(error):
     code = error.args[0] if error.args else None
     if code in {1044, 1045, 2003}:
@@ -558,6 +667,22 @@ def execute(statement, owner, token):
             keep = True
             return jsonify(pending=True, token=pending_token, affected=affected,
                            timeout=PENDING_SECONDS, duration_ms=elapsed(start))
+        if statement.kind in {'CREATE TABLE', 'CREATE VIEW'}:
+            columns, row, ddl_index = read_show_ddl(db, statement)
+            return jsonify(columns=columns,
+                           rows=[[value if index == ddl_index else output_value(value)
+                                  for index, value in enumerate(row)]],
+                           truncated=False, duration_ms=elapsed(start))
+        if statement.metadata_object:
+            with db.cursor() as cursor:
+                cursor.execute("""
+                    SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+                      AND BINARY TABLE_SCHEMA = %s AND BINARY TABLE_NAME = %s
+                      AND TABLE_TYPE = 'BASE TABLE'
+                """, (os.environ['DB_NAME'], statement.metadata_object) * 2)
+                if not cursor.fetchone():
+                    raise QueryRejected('Tabel aplikasi tidak tersedia.')
         with db.cursor(pymysql.cursors.SSCursor) as cursor:
             cursor.execute(statement.sql)
             columns = [column[0] for column in cursor.description]

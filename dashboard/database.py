@@ -4,15 +4,7 @@ from datetime import date, datetime
 import pymysql
 from flask import g
 
-TABLES = {
-    'batas_parameter': 'id_batas',
-    'parameter': 'id_parameter',
-    'pengukuran': 'id_pengukuran',
-    'sensor': 'id_sensor',
-    'status_sensor': 'id_status',
-    'tanaman': 'id_tanaman',
-    'tangki': 'id_tangki',
-}
+TABLES = ('batas_parameter', 'parameter', 'pengukuran', 'sensor', 'status_sensor', 'tanaman', 'tangki')
 
 
 def connection():
@@ -76,21 +68,38 @@ def monitoring_data():
         db.rollback()
 
 
+def catalog_identifier(name):
+    # PyMySQL applies percent substitution even inside quoted identifiers.
+    return '`' + name.replace('`', '``').replace('%', '%%') + '`'
+
+
 def table_data(table, search, sort, descending, page, size):
-    primary_key = TABLES[table]
+    if table not in TABLES:
+        return None
     columns = [row['COLUMN_NAME'] for row in select("""
         SELECT COLUMN_NAME FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s
+        WHERE TABLE_SCHEMA = DATABASE() AND BINARY TABLE_SCHEMA = BINARY DATABASE()
+          AND TABLE_NAME = %s AND BINARY TABLE_NAME = %s
         ORDER BY ORDINAL_POSITION
-    """, (table,))]
+    """, (table, table))]
+    if not columns:
+        return None
     if sort and sort not in columns:
         raise ValueError('Kolom pengurutan tidak tersedia.')
-    sort = sort or primary_key
+    primary_key = [row['COLUMN_NAME'] for row in select("""
+        SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA = DATABASE() AND BINARY TABLE_SCHEMA = BINARY DATABASE()
+          AND TABLE_NAME = %s AND BINARY TABLE_NAME = %s
+          AND CONSTRAINT_NAME = 'PRIMARY'
+        ORDER BY ORDINAL_POSITION
+    """, (table, table)) if row['COLUMN_NAME'] in columns]
+    order_columns = dict.fromkeys(([sort] if sort else []) + (primary_key or columns))
     direction = 'DESC' if descending else 'ASC'
+    order = ', '.join(f'{catalog_identifier(column)} {direction}' for column in order_columns)
     where = ''
     args = ()
     if search:
-        match = ' OR '.join(f'LOCATE(LOWER(%s), LOWER(CAST(`{col}` AS CHAR))) > 0'
+        match = ' OR '.join(f'LOCATE(LOWER(%s), LOWER(CAST({catalog_identifier(col)} AS CHAR))) > 0'
                             for col in columns)
         where = f'WHERE ({match})'
         args = (search,) * len(columns)
@@ -98,8 +107,7 @@ def table_data(table, search, sort, descending, page, size):
     pages = max(1, (total + size - 1) // size)
     page = min(page, pages)
     rows = select(
-        f'SELECT * FROM `{table}` {where} ORDER BY `{sort}` {direction}, '
-        f'`{primary_key}` {direction} LIMIT %s OFFSET %s',
+        f'SELECT * FROM `{table}` {where} ORDER BY {order} LIMIT %s OFFSET %s',
         (*args, size, (page - 1) * size),
     )
     return dict(columns=columns, rows=rows, total=total, page=page, pages=pages)

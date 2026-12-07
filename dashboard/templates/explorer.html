@@ -1,4 +1,36 @@
-{% extends 'base.html' %}{% block subtitle %}Telusuri tabel dan riwayat dari database lokal.{% endblock %}{% block content %}<div class="info-strip"><span>ⓘ</span><div><strong>MariaDB lokal</strong><p>Gunakan Table Browser untuk mencari, mengurutkan, dan melihat data.</p></div></div><div class="panel"><div class="section-bar"><div><div class="eyebrow">DATABASE TABLES</div><h2>Table browser <span class="pill">READ ONLY</span></h2></div><button id="table-refresh">↻ Refresh table</button></div><div class="filters"><label>Table<select id="table">{% for table in tables %}<option value="{{ table }}"{% if table == 'pengukuran' %} selected{% endif %}>{{ table }}</option>{% endfor %}</select></label><label class="search">Search<input id="search" type="search" placeholder="Search all columns…"></label><label>Rows<select id="page-size"><option>10</option><option selected>25</option><option>50</option></select></label></div><div class="table-wrap"><table id="grid"></table></div><div class="pagination"><span id="row-count"></span><div><button id="prev">← Previous</button> <span id="page-number"></span> <button id="next">Next →</button></div></div></div><div class="panel query-panel">
+{% extends 'base.html' %}
+{% block subtitle %}Telusuri tabel dan riwayat dari database lokal.{% endblock %}
+{% block content %}
+<div class="info-strip"><span>ⓘ</span><div><strong>MariaDB lokal</strong><p>Cari data, periksa struktur, dan telusuri relasi tabel.</p></div></div>
+<section class="panel schema-panel" aria-label="Database Explorer">
+ <div class="section-bar">
+  <h2>Database Explorer <span class="pill">READ ONLY</span></h2>
+ </div>
+ <div class="schema-tabs" role="tablist" aria-label="Tampilan database">
+ {% for tab in ['Data', 'Structure', 'Relations', 'Indexes', 'DDL', 'ERD'] %}
+  <button id="tab-{{ tab|lower }}" type="button" role="tab" aria-controls="{{ 'explorer-data' if tab == 'Data' else 'schema-content' }}" aria-selected="{{ 'true' if tab == 'Data' else 'false' }}" tabindex="{{ '0' if tab == 'Data' else '-1' }}" data-schema-tab="{{ tab|lower }}">{{ tab }}</button>
+ {% endfor %}
+ </div>
+ <div id="explorer-data" role="tabpanel" aria-labelledby="tab-data">
+  <div class="filters">
+   <label>Table<select id="table">{% for table in tables %}<option value="{{ table }}"{% if table == 'pengukuran' %} selected{% endif %}>{{ table }}</option>{% endfor %}</select></label>
+   <label class="search">Search<input id="search" type="search" placeholder="Search all columns…"></label>
+   <label>Rows<select id="page-size"><option>10</option><option selected>25</option><option>50</option></select></label>
+   <button id="table-refresh">↻ Refresh table</button>
+  </div>
+  <div class="table-wrap"><table id="grid"></table></div>
+  <div class="pagination"><span id="row-count"></span><div><button id="prev">← Previous</button> <span id="page-number"></span> <button id="next">Next →</button></div></div>
+ </div>
+ <div id="schema-content" role="tabpanel" aria-labelledby="tab-structure" hidden>
+  <div class="filters">
+   <label id="schema-selector">Objek<select id="schema-object"></select></label>
+   <button type="button" id="schema-refresh">↻ Refresh schema</button>
+  </div>
+  <p id="schema-status" role="status"></p>
+  <div id="schema-output"></div>
+ </div>
+</section>
+<div class="panel query-panel">
  <div class="section-bar"><div><h2>SQL Workspace</h2><p>Jalankan SQL lokal dengan akun admin.</p></div>
  <button id="workspace-logout" type="button" hidden>Logout</button></div>
  <form id="workspace-login" class="filters" hidden>
@@ -22,4 +54,11 @@ LIMIT 10;</textarea>
  </div>
  <p id="query-status" role="status">Memeriksa status SQL Workspace…</p>
  <div id="query-result" class="table-wrap"></div>
-</div>{% endblock %}{% block scripts %}<script src="/static/js/explorer.js"></script><script src="/static/js/sql-workspace.js"></script>{% endblock %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/explorer.js"></script>
+<script src="/static/js/schema-erd.js"></script>
+<script src="/static/js/schema-explorer.js"></script>
+<script src="/static/js/sql-workspace.js"></script>
+{% endblock %}

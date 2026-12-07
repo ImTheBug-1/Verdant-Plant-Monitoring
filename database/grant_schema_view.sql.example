@@ -1,0 +1,4 @@
+-- Optional. Run manually as administrator only after provisioning the approved view.
+-- Match the database, workspace username and account host in your installation.
+GRANT SELECT, SHOW VIEW ON `db_plant_monitoring`.`v_laporan_pengukuran`
+TO 'verdant_workspace'@'127.0.0.1';

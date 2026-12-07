@@ -9,6 +9,7 @@ from flask import Flask, jsonify, render_template, request
 load_dotenv(Path(__file__).with_name('.env'), override=True)
 
 from database import TABLES, close_connection, monitoring_data, table_data
+from schema_explorer import schema_api
 from workspace import workspace
 
 app = Flask(__name__)
@@ -22,6 +23,7 @@ app.config.update(
     TRUSTED_HOSTS=['127.0.0.1', 'localhost'],
 )
 app.register_blueprint(workspace)
+app.register_blueprint(schema_api)
 app.teardown_appcontext(close_connection)
 
 
@@ -55,11 +57,14 @@ def browse_table(table):
     if size not in (10, 25, 50):
         return jsonify(error='Ukuran halaman tidak valid.'), 400
     try:
-        return jsonify(table_data(
+        result = table_data(
             table, request.args.get('search', '').strip(),
             request.args.get('sort'), request.args.get('direction', 'desc') == 'desc',
             page, size,
-        ))
+        )
+        if result is None:
+            return jsonify(error='Tabel tidak tersedia.'), 404
+        return jsonify(result)
     except ValueError as error:
         return jsonify(error=str(error)), 400
 

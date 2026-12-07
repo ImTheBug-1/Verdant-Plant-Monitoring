@@ -71,9 +71,25 @@ Python 3.12 dan MariaDB 10.4.32 dari XAMPP dipakai pada instance terisolasi deng
 ## Menjalankan ulang
 
 1. Siapkan instance MariaDB disposable pada port loopback berbeda. Sebagai administrator fixture, muat `database/schema.sql`, `dashboard/tests/workspace_fixture.sql`, lalu `database/views_reporting.sql` pada schema `db_plant_monitoring`.
-2. Pada instance disposable, buat akun `verdant_fixture_read` dan `verdant_fixture_ws` yang dapat terhubung melalui loopback, dengan password fixture yang sama. Beri akun baca SELECT pada tabel aplikasi. Beri akun workspace SELECT, INSERT, UPDATE, DELETE per tabel aplikasi seperti template provisioning, dan SELECT khusus pada view.
+2. Pada instance disposable, buat akun `verdant_fixture_read` dan `verdant_fixture_ws` yang dapat terhubung melalui loopback, dengan password fixture yang sama. Beri akun baca SELECT pada tabel aplikasi. Beri akun workspace SELECT, INSERT, UPDATE, DELETE per tabel aplikasi seperti template provisioning, dan SELECT khusus pada view. Untuk menguji hasil DDL view di V6, beri akun workspace fixture tambahan `SHOW VIEW` pada view laporan saja.
 3. Dari direktori `dashboard`, set `VERDANT_SQL_TEST_PORT` dan `VERDANT_SQL_TEST_PASSWORD`. Gunakan pemanggilan di bawah agar konfigurasi fixture untuk delapan tes lama diterapkan setelah import `app`, termasuk pada checkout yang mempunyai .env lokal.
+4. Untuk tes integrasi komposit V6, muat juga `dashboard/tests/schema_fixture.sql` pada instance disposable yang sama. Buat akun `verdant_composite_read` dan `verdant_composite_ws` dengan host loopback serta password fixture yang sama. Berikan masing-masing `SELECT` per tabel pada `verdant_v6_fixture.tanaman`, `sensor`, `parameter`, `tangki`, dan `status_sensor`. Cakupan fixture sengaja melewati `fixture_private`. Set `$env:VERDANT_COMPOSITE_FIXTURE = '1'`. Jangan memuat fixture ke instance operasional.
 
 ```powershell
-& .\.venv-local\Scripts\python.exe -c 'import app, os, unittest; os.environ.update(DB_HOST="127.0.0.1", DB_PORT=os.environ["VERDANT_SQL_TEST_PORT"], DB_NAME="db_plant_monitoring", DB_USER="verdant_fixture_read", DB_PASSWORD=os.environ["VERDANT_SQL_TEST_PASSWORD"]); result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover("tests")); raise SystemExit(not result.wasSuccessful())'
+@'
+import os
+import unittest
+
+import app  # Load the local .env before overriding the fixture connection.
+
+os.environ.update(
+    DB_HOST="127.0.0.1",
+    DB_PORT=os.environ["VERDANT_SQL_TEST_PORT"],
+    DB_NAME="db_plant_monitoring",
+    DB_USER="verdant_fixture_read",
+    DB_PASSWORD=os.environ["VERDANT_SQL_TEST_PASSWORD"],
+)
+result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover("tests"))
+raise SystemExit(not result.wasSuccessful())
+'@ | & .\.venv-local\Scripts\python.exe -
 ```

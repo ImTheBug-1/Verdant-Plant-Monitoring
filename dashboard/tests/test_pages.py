@@ -55,7 +55,14 @@ class DashboardTests(unittest.TestCase):
         for table in TABLES:
             response = self.client.get(f'/api/tables/{table}?size=10')
             self.assertEqual(response.status_code, 200)
-            self.assertIn(TABLES[table], response.get_json()['columns'])
+            with app.app_context():
+                primary = select("""
+                    SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND CONSTRAINT_NAME = 'PRIMARY'
+                """, (table,))
+            self.assertTrue(primary)
+            self.assertLessEqual({row['COLUMN_NAME'] for row in primary},
+                                 set(response.get_json()['columns']))
         first = self.client.get('/api/tables/pengukuran?size=10&sort=id_pengukuran&direction=asc').get_json()
         second = self.client.get('/api/tables/pengukuran?size=10&sort=id_pengukuran&direction=asc&page=2').get_json()
         self.assertLess(first['rows'][-1]['id_pengukuran'], second['rows'][0]['id_pengukuran'])

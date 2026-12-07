@@ -47,6 +47,7 @@
   }
   status.textContent = authenticated ? 'Siap menjalankan SQL.' :
    data.configured ? 'Login admin untuk menjalankan SQL.' : 'Setup required. Konfigurasi akun SQL Workspace di .env.';
+  document.dispatchEvent(new CustomEvent('workspace-session', {detail: authenticated}));
  }
 
  async function action(work) {

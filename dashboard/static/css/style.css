@@ -62,6 +62,26 @@
 .overview #unmapped-list li + li { margin-top: 10px; }
 
 .query-panel [hidden] { display: none; }
+.schema-panel [hidden] { display: none; }
+.schema-tabs, .schema-erd-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.schema-tabs { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.schema-tabs [aria-selected="true"] { color: var(--green); border-color: var(--green); background: #233d2e; }
+#schema-status { margin-bottom: 14px; overflow-wrap: anywhere; }
+#schema-output pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 16px;
+  max-height: 400px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.schema-selected, .schema-selected:focus { background: #233d2e; outline: 1px solid var(--green); outline-offset: -1px; }
+.schema-erd { display: block; width: 100%; height: clamp(290px, 55vh, 620px); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; touch-action: none; cursor: grab; }
+.schema-erd:active { cursor: grabbing; }
+.schema-erd [role="button"]:focus-visible { outline: none; }
+.schema-erd [role="button"]:focus-visible rect { stroke: var(--green); stroke-width: 3; }
 #workspace-transaction { margin-top: 12px; }
 #workspace-history { max-width: 100%; }
 #query-result td { white-space: normal; overflow-wrap: anywhere; max-width: 460px; }

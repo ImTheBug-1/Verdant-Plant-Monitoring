@@ -295,6 +295,11 @@ class AdvancedMariaDBTests(unittest.TestCase):
             pending = stage(sql)
             self.assertEqual(pending['timeout'], PENDING_SECONDS)
             self.assertEqual(reading(), 10)
+            pending_connection = PENDING[owner]['db']
+            metadata = client.get('/api/schema/tables/pengukuran')
+            self.assertEqual(metadata.status_code, 200, metadata.get_json())
+            self.assertIs(PENDING[owner]['db'], pending_connection)
+            self.assertEqual(reading(), 10)
             self.assertEqual(finish('rollback', pending).status_code, 200)
             self.assertEqual(reading(), 10)
             pending = stage(sql)
