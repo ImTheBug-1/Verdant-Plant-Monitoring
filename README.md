@@ -58,6 +58,12 @@ Isi `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, dan `DB_PASSWORD` sesuai instala
 
 4. Tempel hasil lengkap secara lokal ke `SQL_WORKSPACE_ADMIN_HASH` dan `SQL_WORKSPACE_SESSION_SECRET` dalam kutip tunggal. Pertahankan prefix `scrypt:` atau `pbkdf2:` dan bagian setelahnya. Isi `SQL_WORKSPACE_USER` dan `SQL_WORKSPACE_PASSWORD` dengan kredensial MariaDB workspace. Simpan hasil di `.env` lokal dan perlakukan output generator sebagai rahasia.
 
+### Analisis SQL dan laporan
+
+Workspace mendukung agregat, JOIN, LEFT JOIN, subquery, CTE nonrekursif, statistik, matematika, dan bucket waktu. Gunakan [contoh SQL Workspace](docs/SQL_QUERY_EXAMPLES.md) untuk menjalankan laporan. Workspace membatasi satu statement hingga 8.000 karakter, delapan JOIN dalam satu AST, dan lima detik waktu eksekusi MariaDB.
+
+View laporan bersifat opsional. Administrator dapat meninjau dan menjalankan [script provisioning view](database/views_reporting.sql) di DBeaver, lalu memberikan SELECT khusus pada view kepada akun workspace. Workspace dapat langsung memakai contoh JOIN tanpa provisioning tambahan.
+
 ### Jalankan dan periksa
 
 ```powershell
@@ -90,7 +96,7 @@ try {
 }
 ```
 
-Tes membaca MariaDB dan memakai fixture untuk autentikasi Workspace. Tes integrasi monitoring dan paginasi memerlukan snapshot yang disetujui dengan lebih dari 10 pengukuran. Skema kosong cukup untuk membuka halaman dan mencoba `SHOW TABLES`.
+Tes membaca MariaDB dan memakai fixture untuk autentikasi Workspace. Tes integrasi monitoring dan paginasi memerlukan snapshot yang disetujui dengan lebih dari 10 pengukuran. Skema kosong cukup untuk membuka halaman dan mencoba `SHOW TABLES`. Lihat [laporan pengujian SQL](docs/ADVANCED_SQL_REPORT.md) untuk menjalankan suite dengan fixture MariaDB terisolasi.
 
 | Gejala | Pemeriksaan |
 | --- | --- |

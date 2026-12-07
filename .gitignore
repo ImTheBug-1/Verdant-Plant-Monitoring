@@ -28,6 +28,7 @@ id_ed25519*
 /docs/codex/
 /database/*.sql
 !/database/schema.sql
+!/database/views_reporting.sql
 /VERDANT_02_GITHUB_RELEASE.md
 *.local.ini
 *.local.php

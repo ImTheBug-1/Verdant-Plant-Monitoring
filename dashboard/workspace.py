@@ -9,7 +9,8 @@ from dataclasses import dataclass
 
 import pymysql
 import sqlglot
-from sqlglot import exp
+from sqlglot import exp, TokenType
+from sqlglot.dialects.mysql import MySQL
 from sqlglot.errors import SqlglotError
 from flask import Blueprint, current_app, jsonify, request, session
 from werkzeug.security import check_password_hash
@@ -32,18 +33,77 @@ PENDING = {}
 CONFIRMATIONS = {}
 WRITES = (exp.Insert, exp.Update, exp.Delete)
 READS = (exp.Select, exp.Union, exp.Intersect, exp.Except)
+READ_ONLY_VIEWS = frozenset({'v_laporan_pengukuran'})
+MAX_AST_NODES = 1000
+MAX_AST_DEPTH = 48
+MAX_JOINS = 8
+MAX_QUERY_BLOCKS = 24
+
 FUNCTIONS = {
-    'ABS', 'AVG', 'CAST', 'CEIL', 'COALESCE', 'CONCAT', 'COUNT', 'CURRENT_DATE',
-    'CURRENT_TIMESTAMP', 'DATE', 'FLOOR', 'IF', 'LENGTH', 'LOWER', 'MAX', 'MIN',
-    'NULLIF', 'ROUND', 'SUM', 'TRIM', 'UPPER',
+    'ABS': 'this', 'AVG': 'this', 'CAST': 'this to safe', 'CEIL': 'this',
+    'COALESCE': 'this expressions', 'CONCAT': 'expressions coalesce safe',
+    'COUNT': 'this expressions big_int', 'CURRENT_DATE': '',
+    'AND': 'this expression', 'OR': 'this expression', 'EXISTS': 'this',
+    'CURRENT_TIMESTAMP': 'this', 'DATE': 'this', 'FLOOR': 'this',
+    'IF': 'this true false', 'LENGTH': 'this binary', 'LOWER': 'this',
+    'MAX': 'this expressions', 'MIN': 'this expressions', 'NULLIF': 'this expression',
+    'ROUND': 'this decimals', 'SUM': 'this', 'TRIM': 'this expression position',
+    'UPPER': 'this', 'CASE': 'this ifs default',
 }
-NODES = set("""
-    Add Alias And Between Boolean Case Column DataType DataTypeParam Distinct Div
-    EQ Except Exists From GT GTE Group Having Identifier In Insert Intersect
-    Is Join Limit Literal LT LTE Mod Mul Neg NEQ Not Null Offset Or Order Ordered
-    Paren Schema Select Star Sub Subquery Table TableAlias Tuple Union Update
-    Delete Values Where With CTE Like
+READ_FUNCTIONS = {
+    'TIMESTAMPDIFF': 'this expression unit',
+    'TS_OR_DS_TO_DATE': 'this', 'YEAR': 'this', 'MONTH': 'this', 'DAY': 'this',
+    'HOUR': 'this', 'MINUTE': 'this', 'SECOND': 'this',
+    'STDDEV': 'this', 'STDDEV_POP': 'this', 'STDDEV_SAMP': 'this',
+    'VARIANCE': 'this',
+    'POWER': 'this expression', 'SQRT': 'this', 'EXP': 'this',
+}
+NATIVE_CALL_ARITIES = {
+    'FROM_UNIXTIME': (1, 2), 'DATE_FORMAT': (2,), 'DATE_ADD': (2,), 'DATE_SUB': (2,),
+    'UNIX_TIMESTAMP': (0, 1), 'NOW': (0, 1), 'TIMESTAMPADD': (3,),
+    'MOD': (2,), 'LOG': (1, 2), 'LOG10': (1,), 'VAR_POP': (1,), 'VAR_SAMP': (1,),
+}
+SIMPLE_UNITS = frozenset('MICROSECOND SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR'.split())
+DATE_INTERVAL_UNITS = SIMPLE_UNITS | frozenset("""
+    SECOND_MICROSECOND MINUTE_MICROSECOND MINUTE_SECOND HOUR_MICROSECOND
+    HOUR_SECOND HOUR_MINUTE DAY_MICROSECOND DAY_SECOND DAY_MINUTE DAY_HOUR YEAR_MONTH
 """.split())
+
+
+class WorkspaceMySQL(MySQL):
+    class Parser(MySQL.Parser):
+        # Preserve MariaDB calls whose generic SQLGlot forms change the
+        # aggregate, numeric behavior, or operator precedence.
+        FUNCTIONS = {
+            name: builder for name, builder in MySQL.Parser.FUNCTIONS.items()
+            if name not in NATIVE_CALL_ARITIES
+        }
+
+        def _parse_interval_span(self, value):
+            # MariaDB rounds numeric intervals differently from text intervals.
+            # Keep the input type and require a separate unit token.
+            unit = None if self._match(TokenType.ALIAS, advance=False) else self._parse_var(
+                any_token=True, upper=True
+            )
+            return self.expression(exp.Interval, this=value, unit=unit)
+
+
+NODES = {
+    'Alias': 'this alias', 'Between': 'this low high', 'Boolean': 'this',
+    'Column': 'this table', 'CTE': 'this alias', 'DataType': 'this expressions nested',
+    'DataTypeParam': 'this', 'Distinct': 'expressions', 'Div': 'this expression safe typed',
+    'From': 'this', 'Group': 'expressions', 'Having': 'this',
+    'Identifier': 'this quoted', 'In': 'this expressions query',
+    'Join': 'this on side kind using method', 'Like': 'this expression',
+    'Limit': 'expression', 'Literal': 'this is_string', 'Neg': 'this', 'Not': 'this',
+    'Null': '', 'Offset': 'expression', 'Order': 'expressions',
+    'Ordered': 'this desc nulls_first', 'Paren': 'this', 'Schema': 'this expressions',
+    'Select': 'with_ expressions distinct from_ joins where group having order limit offset',
+    'Star': '', 'Subquery': 'this alias', 'Table': 'this alias joins', 'TableAlias': 'this columns',
+    'Tuple': 'expressions', 'Values': 'expressions', 'Where': 'this', 'With': 'expressions',
+    **dict.fromkeys('Add EQ GT GTE Is LT LTE Mod Mul NEQ Sub'.split(), 'this expression'),
+    **dict.fromkeys(('Union', 'Intersect', 'Except'), 'with_ this expression distinct order limit offset'),
+}
 DB_ERRORS = {
     1048: 'Kolom wajib tidak boleh NULL.',
     1052: 'Nama kolom ambigu.',
@@ -74,6 +134,137 @@ class Statement:
     target: str = ''
 
 
+def reject_extra_args(node, allowed):
+    present = {key for key, value in node.args.items() if value is not None and value != []}
+    if present.difference(allowed.split()):
+        raise QueryRejected('Sintaks atau opsi SQL tersebut tidak diizinkan.')
+
+
+def validate_function(node, read_only):
+    if isinstance(node, exp.Anonymous):
+        name = node.name.upper()
+        if ((not read_only and name != 'MOD') or not isinstance(node.this, str)
+                or len(node.expressions) not in NATIVE_CALL_ARITIES.get(name, ())):
+            raise QueryRejected('Fungsi SQL tersebut tidak diizinkan.')
+        reject_extra_args(node, 'this expressions')
+        if name == 'TIMESTAMPADD':
+            unit = node.expressions[0]
+            if (not isinstance(unit, exp.Column) or unit.table or not isinstance(unit.this, exp.Identifier)
+                    or unit.this.quoted or unit.name.upper() not in SIMPLE_UNITS):
+                raise QueryRejected('Gunakan unit MariaDB yang didukung.')
+        if name in {'DATE_ADD', 'DATE_SUB'} and not isinstance(node.expressions[1], exp.Interval):
+            raise QueryRejected('DATE_ADD dan DATE_SUB memerlukan INTERVAL MariaDB.')
+        if name == 'NOW' and node.expressions:
+            precision = node.expressions[0]
+            if (not isinstance(precision, exp.Literal) or not precision.is_int
+                    or precision.this not in {'0', '1', '2', '3', '4', '5', '6'}):
+                raise QueryRejected('Presisi NOW harus berupa bilangan bulat dari 0 hingga 6.')
+        return
+    name = node.sql_name()
+    args = FUNCTIONS.get(name)
+    if args is None and read_only:
+        args = READ_FUNCTIONS.get(name)
+    if args is None:
+        raise QueryRejected('Fungsi SQL tersebut tidak diizinkan.')
+    reject_extra_args(node, args)
+    if isinstance(node, exp.TimestampDiff):
+        validate_unit(node.args.get('unit'), SIMPLE_UNITS)
+
+
+def validate_unit(unit, allowed):
+    if not isinstance(unit, exp.Var) or unit.name.upper() not in allowed:
+        raise QueryRejected('Gunakan unit MariaDB yang didukung.')
+
+
+def validate_tree(tree, target=''):
+    # Each CTE body sees inherited names and preceding siblings. The main
+    # query sees the completed WITH list. Inner scopes never export names.
+    pending = [(tree, frozenset(), 1)]
+    nodes = joins = blocks = 0
+    while pending:
+        node, visible_ctes, depth = pending.pop()
+        nodes += 1
+        joins += isinstance(node, exp.Join)
+        blocks += isinstance(node, (*READS, exp.CTE))
+        if nodes > MAX_AST_NODES or depth > MAX_AST_DEPTH or joins > MAX_JOINS or blocks > MAX_QUERY_BLOCKS:
+            raise QueryRejected('Query terlalu kompleks. Kurangi JOIN, subquery, atau ekspresi.')
+        if isinstance(node, WRITES):
+            if node is not tree:
+                raise QueryRejected('Statement perubahan hanya boleh berada di tingkat utama.')
+        elif isinstance(node, exp.Func):
+            validate_function(node, read_only=not target)
+        elif isinstance(node, exp.Interval):
+            parent = node.parent
+            if (not isinstance(parent, exp.Anonymous) or parent.name.upper() not in {'DATE_ADD', 'DATE_SUB'}
+                    or node.index != 1):
+                raise QueryRejected('INTERVAL hanya didukung pada DATE_ADD dan DATE_SUB.')
+            reject_extra_args(node, 'this unit')
+            validate_unit(node.args.get('unit'), DATE_INTERVAL_UNITS)
+        elif (isinstance(node, exp.Var) and node.arg_key == 'unit'
+              and isinstance(node.parent, (exp.Interval, exp.TimestampDiff))):
+            reject_extra_args(node, 'this')
+        else:
+            args = NODES.get(type(node).__name__)
+            if args is None:
+                raise QueryRejected('Sintaks atau opsi SQL tersebut tidak diizinkan.')
+            reject_extra_args(node, args)
+        if isinstance(node, exp.Identifier) and any(c in node.name for c in ('`', '\\', '\x00')):
+            raise QueryRejected('Identifier SQL tidak didukung.')
+        if isinstance(node, exp.Table):
+            if (not isinstance(node.this, exp.Identifier)
+                    or (node.name.lower() not in TABLES and node.name.lower() not in READ_ONLY_VIEWS
+                        and node.name not in visible_ctes)):
+                raise QueryRejected('Akses dibatasi ke tabel aplikasi dan view laporan tanpa nama schema.')
+
+        with_clause = node.args.get('with_')
+        if with_clause is None:
+            pending.extend((child, visible_ctes, depth + 1) for child in node.iter_expressions())
+            continue
+        reject_extra_args(with_clause, NODES['With'])
+        local_names = set()
+        for cte in with_clause.expressions:
+            if not isinstance(cte, exp.CTE) or not isinstance(cte.this, (*READS, exp.Subquery)):
+                raise QueryRejected('CTE harus berisi query baca.')
+            name = cte.alias
+            if not name or name in local_names:
+                raise QueryRejected('Nama CTE harus unik dalam satu WITH.')
+            pending.append((cte, visible_ctes | local_names, depth + 2))
+            local_names.add(name)
+        nodes += 1
+        pending.extend((child, visible_ctes | local_names, depth + 1)
+                       for child in node.iter_expressions() if child is not with_clause)
+
+
+def parse_statement(sql):
+    dialect = WorkspaceMySQL()
+    tokens = dialect.tokenize(sql)
+    if any(comment.upper().startswith(('!', 'M!'))
+           for token in tokens for comment in token.comments):
+        raise QueryRejected('Komentar SQL yang dapat dieksekusi tidak diizinkan.')
+    trees = dialect.parser().parse(tokens, sql)
+    if len(trees) != 1 or not isinstance(trees[0], (*READS, *WRITES)):
+        raise QueryRejected('Gunakan satu SELECT, SHOW TABLES, DESCRIBE, EXPLAIN SELECT, INSERT, UPDATE, atau DELETE.')
+    return trees[0]
+
+
+def validate_write(tree):
+    table = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+    if not isinstance(table, exp.Table) or table.name.lower() not in TABLES:
+        raise QueryRejected('Perubahan harus menargetkan satu tabel aplikasi.')
+    if isinstance(tree, (exp.Update, exp.Delete)) and not tree.args.get('where'):
+        raise QueryRejected('UPDATE dan DELETE wajib memiliki WHERE.')
+    allowed_args = {'this', 'expression'} if isinstance(tree, exp.Insert) else {
+        'this', 'expressions', 'where', 'limit', 'order'
+    }
+    if any(value and key not in allowed_args for key, value in tree.args.items()):
+        raise QueryRejected('Gunakan bentuk perubahan satu tabel tanpa opsi tambahan.')
+    if table.args.get('joins') or table.args.get('alias'):
+        raise QueryRejected('Target perubahan harus satu tabel tanpa JOIN atau alias.')
+    if isinstance(tree, exp.Insert) and not isinstance(tree.expression, (exp.Values, *READS)):
+        raise QueryRejected('INSERT memerlukan VALUES atau SELECT.')
+    return table.name.lower()
+
+
 def classify(sql):
     if not isinstance(sql, str) or not sql.strip() or len(sql) > MAX_SQL:
         raise QueryRejected(f'Isi satu statement SQL, maksimal {MAX_SQL} karakter.')
@@ -87,45 +278,13 @@ def classify(sql):
     if explain:
         sql = sql[explain.end():]
     try:
-        trees = sqlglot.parse(sql, read='mysql')
-        if len(trees) != 1 or not isinstance(trees[0], (*READS, *WRITES)):
-            raise QueryRejected('Gunakan satu SELECT, SHOW TABLES, DESCRIBE, EXPLAIN SELECT, INSERT, UPDATE, atau DELETE.')
-        tree = trees[0]
+        tree = parse_statement(sql)
         target = ''
         if isinstance(tree, WRITES):
             if explain:
                 raise QueryRejected('EXPLAIN hanya mendukung query baca.')
-            table = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
-            if not isinstance(table, exp.Table) or table.name.lower() not in TABLES:
-                raise QueryRejected('Perubahan harus menargetkan satu tabel aplikasi.')
-            target = table.name.lower()
-            if isinstance(tree, (exp.Update, exp.Delete)) and not tree.args.get('where'):
-                raise QueryRejected('UPDATE dan DELETE wajib memiliki WHERE.')
-            allowed_args = {'this', 'expression'} if isinstance(tree, exp.Insert) else {
-                'this', 'expressions', 'where', 'limit', 'order'
-            }
-            if any(value and key not in allowed_args for key, value in tree.args.items()):
-                raise QueryRejected('Gunakan bentuk perubahan satu tabel tanpa opsi tambahan.')
-            if table.args.get('joins') or table.args.get('alias'):
-                raise QueryRejected('Target perubahan harus satu tabel tanpa JOIN atau alias.')
-            if isinstance(tree, exp.Insert) and not isinstance(tree.expression, (exp.Values, *READS)):
-                raise QueryRejected('INSERT memerlukan VALUES atau SELECT.')
-        cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
-        for node in tree.walk():
-            if isinstance(node, WRITES) and node is not tree:
-                raise QueryRejected('Statement perubahan hanya boleh berada di tingkat utama.')
-            if isinstance(node, exp.Table):
-                if (node.db or node.catalog or not isinstance(node.this, exp.Identifier)
-                        or node.name.lower() not in TABLES.keys() | cte_names):
-                    raise QueryRejected('Akses dibatasi ke tabel aplikasi tanpa nama schema.')
-            if isinstance(node, exp.Func):
-                name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
-                if name.upper() not in FUNCTIONS and type(node).__name__ != 'Case':
-                    raise QueryRejected('Fungsi SQL tersebut tidak diizinkan.')
-            elif type(node).__name__ not in NODES:
-                raise QueryRejected('Sintaks atau opsi SQL tersebut tidak diizinkan.')
-            if isinstance(node, exp.Identifier) and any(c in node.name for c in ('`', '\\', '\x00')):
-                raise QueryRejected('Identifier SQL tidak didukung.')
+            target = validate_write(tree)
+        validate_tree(tree, target)
         if not target and not explain:
             limit = tree.args.get('limit')
             if limit:
@@ -137,6 +296,12 @@ def classify(sql):
             else:
                 tree.limit(MAX_ROWS + 1, copy=False)
         normalized = tree.sql(dialect='mysql', comments=False, unsupported_level=sqlglot.ErrorLevel.RAISE)
+        rendered = parse_statement(normalized)
+        if type(rendered) is not type(tree):
+            raise QueryRejected('Normalisasi mengubah jenis statement.')
+        if target and (validate_write(rendered) != target or rendered.this != tree.this):
+            raise QueryRejected('Normalisasi mengubah target statement.')
+        validate_tree(rendered, target)
         kind = 'EXPLAIN' if explain else type(tree).__name__.upper() if target else 'SELECT'
         return Statement(('EXPLAIN ' if explain else '') + normalized, kind, target)
     except (SqlglotError, RecursionError):
@@ -186,9 +351,14 @@ def verify_grants(grants):
         match = re.fullmatch(
             r'GRANT ([A-Z, ]+) ON `([^`]+)`\.`([^`]+)` TO \S+', grant, re.I
         )
-        if (not match or match[2] != os.environ['DB_NAME'] or match[3] not in TABLES
-                or not set(match[1].upper().split(', ')) <= allowed):
+        if not match or match[2] != os.environ['DB_NAME']:
             raise QueryRejected('Akun workspace harus memiliki izin terbatas per tabel sesuai README.')
+        privileges = set(match[1].upper().split(', '))
+        table = match[3]
+        if not ((table in TABLES and privileges <= allowed)
+                or (table in READ_ONLY_VIEWS and privileges == {'SELECT'})):
+            raise QueryRejected('Akun workspace harus memiliki izin terbatas per tabel sesuai README.')
+
 
 
 def verify_transaction_scope():
